@@ -519,10 +519,13 @@ export default function App() {
                   clearingKey={clearing}
                   onQuickChat={root?.quickChat || !readOnly ? () => void openQuickChat() : undefined}
                 />
+                {/* Herramientas en 4 cuadrados: la lupa ocupa los dos de arriba (es la que usa el niño); ✎ y ⚙︎, abajo */}
                 <View style={[styles.tools, { width: cellW, gap }]}>
-                  <ToolBtn text="🔍" onPress={() => setShowSearch(true)} small />
-                  {!readOnly && <ToolBtn text="✎" onPress={() => (setEditing(true), cancelAutoClear())} small />}
-                  <ToolBtn text="⚙︎" onPress={() => setShowSettings(true)} small />
+                  <ToolBtn text="🔍" onPress={() => setShowSearch(true)} small textSize={Math.min(barH / 2, cellW) * 0.6} />
+                  <View style={[styles.toolsRow, { gap }]}>
+                    {!readOnly && <ToolBtn text="✎" onPress={() => (setEditing(true), cancelAutoClear())} small />}
+                    <ToolBtn text="⚙︎" onPress={() => setShowSettings(true)} small />
+                  </View>
                 </View>
               </View>
             ) : (
@@ -686,14 +689,26 @@ export default function App() {
   )
 }
 
-function ToolBtn({ text, onPress, primary, small }: { text: string; onPress: () => void; primary?: boolean; small?: boolean }) {
+function ToolBtn({
+  text,
+  onPress,
+  primary,
+  small,
+  textSize,
+}: {
+  text: string
+  onPress: () => void
+  primary?: boolean
+  small?: boolean
+  textSize?: number
+}) {
   return (
     <Pressable
       onPress={onPress}
       hitSlop={6}
       style={({ pressed }) => [styles.tool, small && styles.toolSmall, primary && styles.toolPrimary, pressed && { opacity: 0.6 }]}
     >
-      <Text style={[styles.toolText, primary && { color: 'white' }]}>{text}</Text>
+      <Text style={[styles.toolText, primary && { color: 'white' }, textSize ? { fontSize: textSize } : null]}>{text}</Text>
     </Pressable>
   )
 }
@@ -710,6 +725,7 @@ const styles = StyleSheet.create({
   navBtn: { backgroundColor: colors.surface, borderWidth: 2, borderColor: colors.line, borderRadius: radius },
   navLabel: { fontSize: 13, fontWeight: '700', color: colors.text, paddingHorizontal: 2 },
   tools: {},
+  toolsRow: { flex: 1, flexDirection: 'row' },
   editBar: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   nameInput: { borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, fontSize: 17, fontWeight: '700', minWidth: 140, backgroundColor: colors.surface },
   count: { fontWeight: '800', fontSize: 16, color: colors.text, minWidth: 18, textAlign: 'center' },
