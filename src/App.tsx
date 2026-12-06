@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { BoardTextPage } from './components/BoardTextPage'
 import { FolderZoneEditor } from './components/FolderZoneEditor'
-import { uploadPhoto } from './lib/photos'
-import { copySound, recordingType, searchSounds, soundUrl, uploadSound } from './lib/sounds'
+import { copyMediaFile, PHOTO_BUCKET, uploadPhoto } from './lib/photos'
+import { copySound, recordingType, searchSounds, SOUND_BUCKET, soundUrl, uploadSound } from './lib/sounds'
+import { type Clip, clipMedia, copyCells, pasteClip } from './lib/clipboard'
 import { PhotoImport } from './components/PhotoImport'
 import { BoardGrid } from './components/BoardGrid'
 import { CellEditor } from './components/CellEditor'
@@ -99,6 +100,14 @@ export default function App() {
     }
   }
   const [moving, setMoving] = useState<{ id: string; from: string } | null>(null) // celda que se está moviendo y su tablero
+  // Copiar y pegar (edición): fichas marcadas en el tablero que se edita y lo copiado, que se conserva al
+  // cambiar de carpeta o de tablero (solo en la memoria de la página: se pierde al recargar)
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [selecting, setSelecting] = useState(false) // «☐ Seleccionar»: cada clic marca o desmarca
+  const [clip, setClip] = useState<Clip | null>(null)
+  const [pasting, setPasting] = useState(false)
+  const pastingRef = useRef(false) // dos Ctrl+V seguidos: un solo pegado
+  const clipKeys = useRef<{ copy: () => boolean; paste: () => boolean } | null>(null) // para Ctrl/Cmd+C y V
   // Modo dinámico: página del momento actual y, en edición, vista previa de un momento
   // En edición: probar cómo se ve tras una frase (null = editar las fichas)
   const [preview, setPreview] = useState<Cell[] | null>(null)
@@ -138,6 +147,14 @@ export default function App() {
     },
   })
   const { lib, setLib, readOnly } = cloud
+  // Dónde se está editando ahora (para no pegar en otro sitio si cambia mientras se copian fotos)
+  const whereRef = useRef({ lib: cloud.activeId, board: '', editing })
+
+  // La selección es del tablero que se edita: se borra al cambiar de carpeta o de tablero y al salir de edición
+  useEffect(() => {
+    setSelected((s) => (s.size ? new Set() : s))
+    if (!editing) setSelecting(false)
+  }, [history, editing, cloud.activeId])
 
   // Edición: copia al entrar, para poder salir sin guardar («Cancelar» la recupera)
   const beforeEdit = useRef<typeof lib>(null)
@@ -186,6 +203,12 @@ export default function App() {
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
       const key = e.key.toLowerCase()
+      // Copiar / pegar fichas (solo en edición y si hay fichas marcadas o algo copiado; si no, lo normal)
+      if ((key === 'c' || key === 'v') && !e.shiftKey && !e.altKey) {
+        if (key === 'c' && window.getSelection()?.toString()) return // texto seleccionado: se copia el texto
+        if (clipKeys.current?.[key === 'c' ? 'copy' : 'paste']()) e.preventDefault()
+        return
+      }
       const wantsRedo = (key === 'z' && e.shiftKey) || key === 'y'
       if (key !== 'z' && key !== 'y') return
       e.preventDefault()
@@ -450,6 +473,82 @@ export default function App() {
     setLib((l) => (l ? moveCellToBoard(l, from, id, board.id, row, col) : l))
     setMoving(null)
   }
+  // ---------- Copiar y pegar fichas ----------
+  const fichas = (n: number) => (n === 1 ? '1 ficha' : `${n} fichas`)
+  whereRef.current = { lib: cloud.activeId, board: board.id, editing }
+  const copyIds = (ids: Iterable<string>) => {
+    const c = copyCells(lib, cloud.activeId, board.id, ids)
+    if (!c) return false
+    setClip(c)
+    setSelected(new Set())
+    setSelecting(false)
+    setEditTarget(null)
+    const folders = c.cells.filter((x) => x.kind === 'folder').length
+    setNotice(
+      `${fichas(c.cells.length)} copiada${c.cells.length === 1 ? '' : 's'}${folders ? ' (las carpetas, con todo su contenido)' : ''}. ` +
+        'Ve a la carpeta o al tablero donde las quieras y pulsa «📥 Pegar» (o Ctrl+V).',
+    )
+    return true
+  }
+  const paste = async () => {
+    if (!clip || pastingRef.current) return
+    const targetBoard = board.id
+    const area = editArea
+    const check = pasteClip(lib, targetBoard, clip, { area })
+    if (!check.ok)
+      return setNotice(
+        `No caben: has copiado ${fichas(check.needed)} y aquí solo hay ${check.free === 1 ? '1 casilla vacía' : `${check.free} casillas vacías`}. Haz sitio o pega en otra carpeta.`,
+      )
+    // En otro tablero: sus fotos y sonidos se copian a la carpeta de este (los permisos van por tablero)
+    const target = cloud.activeId
+    const media = new Map<string, string>()
+    let failed = 0
+    const { photos, sounds } = clipMedia(clip)
+    const files = [...photos.map((p) => [PHOTO_BUCKET, p]), ...sounds.map((p) => [SOUND_BUCKET, p])].filter(([, p]) => !p.startsWith('local/'))
+    if (files.length && target && clip.libraryId !== target) {
+      if (!cloud.email || !cloud.active?.synced) failed = files.length
+      else {
+        pastingRef.current = true
+        setPasting(true)
+        await Promise.all(
+          files.map(([bucket, path]) =>
+            copyMediaFile(supabase, bucket, path, target)
+              .then((to) => void media.set(path, to))
+              .catch(() => void (failed += 1)),
+          ),
+        )
+        pastingRef.current = false
+        setPasting(false)
+        const now = whereRef.current
+        if (now.lib !== target || now.board !== targetBoard || !now.editing)
+          return setNotice('No se ha pegado: mientras se copiaban las fotos cambiaste de tablero o saliste de la edición. Vuelve a pulsar «📥 Pegar».')
+      }
+    }
+    let done = false
+    setLib((l) => {
+      if (!l) return l
+      const r = pasteClip(l, targetBoard, clip, { area, media, keepExpansion: clip.libraryId === target })
+      done = r.ok
+      return r.ok ? r.lib : l
+    })
+    if (!done) return setNotice('No se ha pegado: el tablero ha cambiado mientras tanto y ya no hay sitio. Vuelve a intentarlo.')
+    setNotice(
+      `${fichas(clip.cells.length)} pegada${clip.cells.length === 1 ? '' : 's'}. Se puede deshacer con «↶» o Ctrl+Z.` +
+        (failed ? ` Ojo: ${failed === 1 ? '1 foto o sonido no se pudo copiar' : `${failed} fotos o sonidos no se pudieron copiar`} a este tablero (hace falta conexión); se ven mientras tengas acceso al tablero de origen.` : ''),
+    )
+  }
+  const dialogOpen = !!(editTarget || openMenu || showSearch || showSettings || showPhoto || showCreator || showDynConfig)
+  clipKeys.current = editing && !previewing && !dialogOpen
+    ? {
+        copy: () => selected.size > 0 && copyIds(selected),
+        paste: () => {
+          if (!clip) return false
+          void paste()
+          return true
+        },
+      }
+    : null
+
   // Filas y columnas son comunes a todos los tableros: las fichas miden lo mismo en todas partes
   const resize = (rows: number, cols: number) => {
     const next = resizeLibrary(lib, rows, cols)
@@ -619,6 +718,25 @@ export default function App() {
                   )}
                 </span>
               )}
+              <button
+                type="button"
+                className={selecting ? 'primary' : ''}
+                onClick={() => (setSelecting((v) => !v), setMoving(null))}
+                aria-pressed={selecting}
+                title="Seleccionar fichas para copiarlas (también con Mayús+clic o ⌘/Ctrl+clic)"
+              >
+                {selecting ? '☑' : '☐'}<span className="btn-text"> Seleccionar</span>
+              </button>
+              {clip && (
+                <button
+                  type="button"
+                  onClick={() => void paste()}
+                  disabled={pasting || previewing}
+                  title="Pegar lo copiado en las casillas vacías de este tablero (Ctrl/Cmd+V)"
+                >
+                  📥<span className="btn-text"> {pasting ? 'Pegando…' : `Pegar (${clip.cells.length})`}</span>
+                </button>
+              )}
               <button type="button" onClick={reorganize} title="Reordenar por categorías: vuelve a colocar las celdas por columnas de categoría" aria-label="Reordenar por categorías">
                 ⇅
               </button>
@@ -677,15 +795,27 @@ export default function App() {
 
 
         {editing && (
-          <div className={`edit-hint ${moving ? 'moving' : ''}`}>
-            {moving ? (
+          <div className={`edit-hint ${moving || selected.size || selecting ? 'moving' : ''}`}>
+            {selected.size || selecting ? (
+              <>
+                {selected.size
+                  ? `${fichas(selected.size)} seleccionada${selected.size === 1 ? '' : 's'}.`
+                  : 'Pulsa las fichas que quieras copiar.'}
+                <button type="button" className="primary" onClick={() => copyIds(selected)} disabled={!selected.size}>
+                  📋 Copiar
+                </button>
+                <button type="button" onClick={() => (setSelected(new Set()), setSelecting(false))}>
+                  Quitar selección
+                </button>
+              </>
+            ) : moving ? (
               <>
                 Elige dónde dejar «{lib.boards[moving.from]?.cells.find((c) => c.id === moving.id)?.label}» (si la casilla está ocupada, se intercambian).
                 <MoveDestination lib={lib} moving={moving} current={board.id} onGo={setHistory} />
                 <button type="button" onClick={() => setMoving(null)}>Cancelar</button>
               </>
             ) : (
-              'Pulsa una celda para editarla, una casilla vacía para añadir, o arrastra para cambiar de sitio (encima de una carpeta, para meterla dentro). Las celdas nunca se mueven solas.'
+              'Pulsa una celda para editarla, una casilla vacía para añadir, arrastra para cambiar de sitio (encima de una carpeta, para meterla dentro) o Mayús+clic (o ⌘/Ctrl+clic) para marcar fichas y copiarlas. Las celdas nunca se mueven solas.'
             )}
           </div>
         )}
@@ -732,6 +862,15 @@ export default function App() {
               setEditTarget({ cell: { id: uid('c'), kind: 'word', label: '', category: 'noun', row, col }, isNew: true })
             }
             movingId={moving?.id}
+            selectedIds={selected}
+            selecting={selecting}
+            onToggleSelect={(cell) =>
+              setSelected((s) => {
+                const next = new Set(s)
+                if (!next.delete(cell.id)) next.add(cell.id)
+                return next
+              })
+            }
             onMoveTo={moveTo}
             onDropInto={(id, folder) => {
               // Soltar encima de una carpeta: se abre con la ficha «en la mano» para elegir dónde dejarla
@@ -768,6 +907,7 @@ export default function App() {
                   setEditTarget(null)
                 }
           }
+          onCopy={editTarget.isNew ? undefined : () => copyIds([editTarget.cell.id])}
           onClose={() => setEditTarget(null)}
           onCreateFolder={(name, words, picto, color) => createFolder(editTarget.cell, !editTarget.isNew, name, words, picto, color)}
           suggestions={editTarget.isNew ? folderSuggestions(board, lib) : undefined}

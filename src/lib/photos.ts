@@ -35,6 +35,19 @@ export function signedUrl(sb: SupabaseClient, bucket: string, path: string): Pro
 /** Enlace temporal para ver la foto */
 export const photoUrl = (sb: SupabaseClient, path: string) => signedUrl(sb, PHOTO_BUCKET, path)
 
+/**
+ * Copia una foto o un sonido a la carpeta del tablero `libraryId` (al pegar fichas en otro tablero: los
+ * permisos van por tablero) y devuelve la ruta nueva.
+ */
+export async function copyMediaFile(sb: SupabaseClient, bucket: string, path: string, libraryId: string): Promise<string> {
+  const name = path.split('/').pop() ?? ''
+  const dot = name.lastIndexOf('.')
+  const to = `${libraryId}/${uid(bucket === PHOTO_BUCKET ? 'foto' : 'sonido')}${dot > 0 ? name.slice(dot) : ''}`
+  const { error } = await sb.storage.from(bucket).copy(path, to)
+  if (error) throw new Error(`No se pudo copiar ${path}: ${error.message}`)
+  return to
+}
+
 /** Sube una foto (ya reducida) al tablero `libraryId` y devuelve su ruta, que se guarda en la ficha */
 export async function uploadPhoto(sb: SupabaseClient, libraryId: string, data: Blob | ArrayBuffer, contentType = 'image/jpeg'): Promise<string> {
   const path = `${libraryId}/${uid('foto')}.jpg`

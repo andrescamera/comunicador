@@ -17,6 +17,8 @@ interface Props {
   onSave: (cell: Cell) => void
   onDelete?: () => void
   onStartMove?: () => void
+  /** Copiar la ficha (con su contenido, si es una carpeta) para pegarla en otro sitio */
+  onCopy?: () => void
   onClose: () => void
   /** Crear una carpeta (vacía o con el vocabulario de una plantilla), nueva o en lugar de esta celda */
   onCreateFolder?: (name: string, words: string[], picto: number | undefined, folderColor?: Category | 'folder') => Promise<void>
@@ -34,7 +36,7 @@ interface Props {
   sounds?: SoundsApi
 }
 
-export function CellEditor({ cell, isNew, onSave, onDelete, onStartMove, onClose, onCreateFolder, onOpenFolder, capacity, suggestions, expansionBoard, onUploadPhoto, sounds }: Props) {
+export function CellEditor({ cell, isNew, onSave, onDelete, onStartMove, onCopy, onClose, onCreateFolder, onOpenFolder, capacity, suggestions, expansionBoard, onUploadPhoto, sounds }: Props) {
   const [draft, setDraft] = useState<Cell>(cell)
   const [template, setTemplate] = useState<string | undefined>(undefined)
   const [picked, setPicked] = useState<string[]>([]) // palabras elegidas para la carpeta
@@ -248,6 +250,16 @@ export function CellEditor({ cell, isNew, onSave, onDelete, onStartMove, onClose
       <footer className="modal-footer">
         {onDelete && <button type="button" className="danger" onClick={onDelete}>Eliminar</button>}
         {onStartMove && <button type="button" onClick={onStartMove}>✥ Mover a otra casilla</button>}
+        {onCopy && (
+          <button
+            type="button"
+            onClick={onCopy}
+            disabled={JSON.stringify(draft) !== JSON.stringify(cell)}
+            title={JSON.stringify(draft) !== JSON.stringify(cell) ? 'Guarda primero los cambios para copiarla' : 'Copiar para pegarla en otra casilla, carpeta o tablero'}
+          >
+            📋 Copiar
+          </button>
+        )}
         {onOpenFolder && <button type="button" onClick={onOpenFolder}>📂 Abrir carpeta</button>}
         <span className="spacer" />
         <button type="button" onClick={onClose}>Cancelar</button>

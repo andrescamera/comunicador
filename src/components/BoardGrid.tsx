@@ -32,13 +32,18 @@ interface Props {
   openId?: string
   /** La ficha que se acaba de buscar: se resalta un momento */
   foundId?: string | null
+  /** Edición: fichas seleccionadas (para copiarlas) */
+  selectedIds?: Set<string>
+  /** Edición: marcar o desmarcar una ficha. Con Ctrl/Cmd/Mayús+clic, o con cualquier clic si `selecting` */
+  onToggleSelect?: (cell: Cell) => void
+  selecting?: boolean
 }
 
 function zoneAt(board: Board, col: number): Zone | undefined {
   return ZONE_ORDER.find((z) => board.zones[z][0] <= col && col <= board.zones[z][1])
 }
 
-export function BoardGrid({ board, editing, onTap, onEdit, onAddAt, movingId, onMoveTo, onDropInto, onRenameZone, labelFor, dimFor, activeArea, groups = [], openId, foundId }: Props) {
+export function BoardGrid({ board, editing, onTap, onEdit, onAddAt, movingId, onMoveTo, onDropInto, onRenameZone, labelFor, dimFor, activeArea, groups = [], openId, foundId, selectedIds, onToggleSelect, selecting }: Props) {
   const gridStyle = {
     gridTemplateColumns: `repeat(${board.cols}, minmax(0, 1fr))`,
     gridTemplateRows: `repeat(${board.rows}, minmax(0, 1fr))`,
@@ -102,7 +107,7 @@ export function BoardGrid({ board, editing, onTap, onEdit, onAddAt, movingId, on
             key={cell.id}
             cell={cell}
             editing={editing}
-            selected={movingId === cell.id}
+            selected={movingId === cell.id || !!selectedIds?.has(cell.id)}
             open={cell.id === openId}
             found={cell.id === foundId}
             displayLabel={editing ? undefined : (labelFor?.(cell) ?? undefined)}
@@ -110,7 +115,12 @@ export function BoardGrid({ board, editing, onTap, onEdit, onAddAt, movingId, on
             groupColor={groupAt(groups, cell.row, cell.col)?.color}
             onTap={() => onTap(cell)}
             editProps={{
-              onClick: () => (movingId && onMoveTo ? onMoveTo(movingId, cell.row, cell.col) : onEdit(cell)),
+              'aria-pressed': selecting || selectedIds?.size ? !!selectedIds?.has(cell.id) : undefined,
+              onClick: (e) => {
+                if (movingId && onMoveTo) return onMoveTo(movingId, cell.row, cell.col)
+                if (onToggleSelect && (selecting || e.metaKey || e.ctrlKey || e.shiftKey)) return onToggleSelect(cell)
+                onEdit(cell)
+              },
               draggable: !!onMoveTo,
               onDragStart: (e) => e.dataTransfer.setData('text/plain', cell.id),
               ...dropProps(cell.row, cell.col, cell),
