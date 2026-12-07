@@ -20,8 +20,8 @@ fi
 echo "==> Componentes del SDK (solo descarga lo que falte)"
 $SDKMANAGER "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" >/dev/null
 
-# Subida a Google Drive: se copia a la carpeta sincronizada por Google Drive para escritorio
-# (Mi unidad/apk, https://drive.google.com/drive/folders/1R09OXPa8RP2wq6cfILluudh4jTJjcQd9)
+# Subida a Google Drive: se copia a la carpeta sincronizada por Google Drive para escritorio, que el script
+# abre si está cerrado, y espera a que Drive confirme la subida (Mi unidad/apk, https://drive.google.com/drive/folders/1R09OXPa8RP2wq6cfILluudh4jTJjcQd9)
 DRIVE_DIR="$HOME/Library/CloudStorage/GoogleDrive-andrescamera@gmail.com/Mi unidad/apk"
 
 # Versión 1.N: la siguiente a la mayor ya publicada (comunicador_1.N.apk en Drive o en dist/)
@@ -51,14 +51,35 @@ rm -f dist/comunicador*.apk
 cp android/app/build/outputs/apk/release/app-release.apk "dist/$APK"
 echo "==> Listo: $(pwd)/dist/$APK ($(du -h "dist/$APK" | cut -f1))"
 
-if [[ -d "$DRIVE_DIR" ]]; then
-  mkdir -p "$DRIVE_DIR/versiones"
-  # En apk/ solo queda la última; las anteriores pasan a versiones/ por si hay que volver atrás
-  for old in "$DRIVE_DIR"/comunicador*.apk; do
-    [[ -e "$old" ]] && mv "$old" "$DRIVE_DIR/versiones/"
-  done
-  cp "dist/$APK" "$DRIVE_DIR/$APK"
-  echo "==> Copiado a Drive (se sube solo si Google Drive para escritorio está abierto): apk/$APK"
-else
-  echo "(No se encuentra la carpeta de Drive: $DRIVE_DIR)"
+# Google Drive para escritorio tiene que estar abierto: si no, el APK se queda en la carpeta del Mac y no sube
+if ! pgrep -x "Google Drive" >/dev/null; then
+  echo "==> Abriendo Google Drive para escritorio"
+  open -a "Google Drive"
 fi
+for _ in $(seq 1 60); do
+  [[ -d "$DRIVE_DIR" ]] && break
+  sleep 2
+done
+if [[ ! -d "$DRIVE_DIR" ]]; then
+  echo "ERROR: no aparece la carpeta de Drive ($DRIVE_DIR). El APK está en dist/$APK; súbelo a mano." >&2
+  exit 1
+fi
+
+mkdir -p "$DRIVE_DIR/versiones"
+# En apk/ solo queda la última; las anteriores pasan a versiones/ por si hay que volver atrás
+for old in "$DRIVE_DIR"/comunicador*.apk; do
+  [[ -e "$old" ]] && mv "$old" "$DRIVE_DIR/versiones/"
+done
+cp "dist/$APK" "$DRIVE_DIR/$APK"
+
+# Drive marca el archivo con su id (atributo com.google.drivefs.item-id) cuando lo ha registrado en la nube
+echo "==> Esperando a que Google Drive suba apk/$APK"
+for _ in $(seq 1 150); do
+  if xattr "$DRIVE_DIR/$APK" 2>/dev/null | grep -q 'com.google.drivefs.item-id'; then
+    echo "==> Subido a Drive: apk/$APK"
+    exit 0
+  fi
+  sleep 2
+done
+echo "ERROR: Google Drive no ha subido apk/$APK en 5 minutos. Revisa que la app esté abierta y con sesión." >&2
+exit 1
