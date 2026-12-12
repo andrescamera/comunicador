@@ -431,6 +431,14 @@ export default function App() {
     else setEditTarget({ cell: { id: uid('c'), kind: 'word', label: '', category: 'noun', row, col }, isNew: true })
   }
 
+  // Arrastrar una ficha a otra casilla del mismo tablero (si está ocupada, se intercambian)
+  const onDropCell = (id: string, row: number, col: number) => {
+    const occupied = board.cells.some((c) => c.row === row && c.col === col)
+    if (!occupied && editArea && !insideArea(editArea, row, col)) return // fuera de la zona de carpetas
+    setLib((l) => (l ? moveCellToBoard(l, board.id, id, board.id, row, col) : l))
+    setMoving(null)
+  }
+
   const replaceLibrary = (next: Library) => {
     setLib(next)
     setHistory([])
@@ -582,7 +590,7 @@ export default function App() {
               <Text style={[styles.hint, !!moving && { color: colors.accent, fontWeight: '700' }]}>
                 {moving
                   ? 'Toca la casilla de destino (si está ocupada, se intercambian), aquí o en otro tablero:'
-                  : 'Toca una celda para editarla o una casilla vacía para añadir. Las celdas nunca se mueven solas.'}
+                  : 'Toca una celda para editarla o una casilla vacía para añadir. Arrastra una ficha para cambiarla de casilla (si está ocupada, se intercambian).'}
               </Text>
               {moving && (
                 <ScrollView horizontal style={styles.moveTargets} contentContainerStyle={{ gap: 6 }}>
@@ -615,6 +623,7 @@ export default function App() {
               onTapCell={onCellTap}
               onTapSlot={onTapSlot}
               movingId={moving?.id}
+              onDropCell={onDropCell}
               onRenameZone={(zone, name) =>
                 updateBoard(board.id, (b) => {
                   const zoneLabels = { ...b.zoneLabels }

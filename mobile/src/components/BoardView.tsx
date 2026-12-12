@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { StyleSheet, Text, TextInput, View } from 'react-native'
+import { type GestureResponderEvent, type GestureResponderHandlers, StyleSheet, Text, TextInput, View } from 'react-native'
 import { type Area, type Board, type Category, groupAt, type Group, insideArea, type Cell, CATEGORY_COLORS, type Zone, ZONE_LABELS, ZONE_ORDER } from '../shared'
 import { useTapSurface } from '../tap'
 import { colors } from '../theme'
@@ -15,6 +15,8 @@ interface Props {
   /** Edición: casilla pulsada (con o sin celda) */
   onTapSlot?: (row: number, col: number, cell: Cell | undefined) => void
   movingId?: string | null
+  /** Edición: ficha arrastrada y soltada en otra casilla del mismo tablero (si está ocupada, se intercambian) */
+  onDropCell?: (cellId: string, row: number, col: number) => void
   onRenameZone?: (zone: Zone, name: string | null) => void
   gap?: number
   /** Texto que se ve en una celda, si no es su etiqueta (verbos conjugados) */
@@ -31,7 +33,21 @@ interface Props {
   foundId?: string | null
 }
 
-export function BoardView({ board, editing, onTapCell, onTapSlot, movingId, onRenameZone, gap = 8, labelFor, dimFor, activeArea, groups = [], openId, foundId }: Props) {
+/** Distancia que tiene que recorrer el dedo sobre una ficha para empezar a arrastrarla */
+const DRAG_START_PX = 10
+
+interface DragGesture {
+  key: string
+  cell?: Cell
+  x0: number
+  y0: number
+  /** pageX − locationX al empezar: así las coordenadas siguen siendo relativas a la superficie */
+  offX: number
+  offY: number
+  dragging: boolean
+}
+
+export function BoardView({ board, editing, onTapCell, onTapSlot, movingId, onDropCell, onRenameZone, gap = 8, labelFor, dimFor, activeArea, groups = [], openId, foundId }: Props) {
   const [dims, setDims] = useState({ w: 0, h: 0 })
   const [pressedKey, setPressedKey] = useState<string | null>(null)
   const [firedKey, setFiredKey] = useState<string | null>(null)
@@ -57,7 +73,7 @@ export function BoardView({ board, editing, onTapCell, onTapSlot, movingId, onRe
     return { row, col }
   }
 
-  const handlers = useTapSurface<string>({
+  const tapHandlers = useTapSurface<string>({
     guard: !editing,
     hitTest: (x, y) => {
       const s = slotAt(x, y)
@@ -85,6 +101,63 @@ export function BoardView({ board, editing, onTapCell, onTapSlot, movingId, onRe
   })
 
   const pos = (row: number, col: number) => ({ left: ox + col * (cw + gap), top: oy + row * (ch + gap) })
+
+  // ---------- Edición: tocar para editar, arrastrar una ficha para cambiarla de casilla ----------
+  const [drag, setDrag] = useState<{ id: string; left: number; top: number; over: { row: number; col: number } | null } | null>(null)
+  const dg = useRef<DragGesture | null>(null)
+  const local = (e: GestureResponderEvent, d: DragGesture) => ({ x: e.nativeEvent.pageX - d.offX, y: e.nativeEvent.pageY - d.offY })
+  const dragView = (d: DragGesture, x: number, y: number) => {
+    const { left, top } = pos(d.cell!.row, d.cell!.col)
+    // La ficha sigue al dedo manteniendo el punto por el que se cogió
+    return { id: d.cell!.id, left: left + x - d.x0, top: top + y - d.y0, over: slotAt(x, y) }
+  }
+  const stopDrag = () => {
+    dg.current = null
+    setPressedKey(null)
+    setDrag(null)
+  }
+  const editHandlers: GestureResponderHandlers = {
+    onStartShouldSetResponder: () => true,
+    onMoveShouldSetResponder: () => false,
+    onResponderTerminationRequest: () => false,
+    onResponderGrant: (e) => {
+      const { locationX, locationY, pageX, pageY, touches } = e.nativeEvent
+      const s = slotAt(locationX, locationY)
+      if (!s || touches.length > 1) return void (dg.current = null)
+      const key = `${s.row},${s.col}`
+      dg.current = { key, cell: byPos.get(key), x0: locationX, y0: locationY, offX: pageX - locationX, offY: pageY - locationY, dragging: false }
+      setPressedKey(key)
+    },
+    onResponderMove: (e) => {
+      const d = dg.current
+      if (!d) return
+      if (e.nativeEvent.touches.length > 1) return stopDrag()
+      const { x, y } = local(e, d)
+      if (!d.dragging) {
+        if (Math.hypot(x - d.x0, y - d.y0) < DRAG_START_PX) return
+        if (!d.cell || !onDropCell) return stopDrag() // casilla vacía: no hay nada que arrastrar
+        d.dragging = true
+        setPressedKey(null)
+      }
+      setDrag(dragView(d, x, y))
+    },
+    onResponderRelease: (e) => {
+      const d = dg.current
+      if (!d) return stopDrag()
+      const { x, y } = local(e, d)
+      const s = slotAt(x, y)
+      stopDrag()
+      if (d.dragging) {
+        if (s && d.cell && (s.row !== d.cell.row || s.col !== d.cell.col)) onDropCell?.(d.cell.id, s.row, s.col)
+      } else if (s && `${s.row},${s.col}` === d.key) {
+        onTapSlot?.(s.row, s.col, d.cell)
+      }
+    },
+    onResponderTerminate: stopDrag,
+  }
+  const handlers = editing ? editHandlers : tapHandlers
+  const draggedCell = drag ? board.cells.find((c) => c.id === drag.id) : undefined
+  const overKey = drag?.over ? `${drag.over.row},${drag.over.col}` : null
   const visible = editing ? board.cells : board.cells.filter((c) => !c.hidden)
 
   const empties: { row: number; col: number }[] = []
@@ -129,13 +202,13 @@ export function BoardView({ board, editing, onTapCell, onTapSlot, movingId, onRe
                   {...pos(cell.row, cell.col)}
                   width={cw}
                   height={ch}
-                  pressed={pressedKey === key}
+                  pressed={pressedKey === key || (editing && overKey === key && drag?.id !== cell.id)}
                   fired={firedKey === key}
                   found={!!foundId && cell.id === foundId}
                   editing={editing}
                   selected={movingId === cell.id || cell.id === openId}
                   displayLabel={editing ? undefined : (labelFor?.(cell) ?? undefined)}
-                  dimmed={!editing && !!dimFor?.(cell)}
+                  dimmed={editing ? drag?.id === cell.id : !!dimFor?.(cell)}
                   groupColor={groupAt(groups, cell.row, cell.col)?.color}
                 />
               )
@@ -154,13 +227,30 @@ export function BoardView({ board, editing, onTapCell, onTapSlot, movingId, onRe
                   style={[
                     styles.empty,
                     { ...pos(row, col), width: cw, height: ch, backgroundColor: tint?.bg, borderColor: tint?.border },
-                    (movingId || pressedKey === key) && styles.emptyActive,
+                    (movingId || drag || pressedKey === key) && styles.emptyActive,
+                    overKey === key && styles.emptyOver,
                   ]}
                 >
                   {onTapSlot && <Text style={styles.plus}>+</Text>}
                 </View>
               )
             })}
+          {draggedCell && drag && (
+            // La ficha que se arrastra, por encima de todo
+            <View style={[StyleSheet.absoluteFill, styles.dragLayer]}>
+              <CellView
+                cell={draggedCell}
+                left={drag.left}
+                top={drag.top}
+                width={cw}
+                height={ch}
+                pressed={false}
+                fired={false}
+                editing
+                selected
+              />
+            </View>
+          )}
         </View>
       </View>
     </View>
@@ -192,6 +282,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   emptyActive: { opacity: 0.85 },
+  emptyOver: { opacity: 1, borderStyle: 'solid', borderColor: colors.accent, borderWidth: 3 },
+  dragLayer: { zIndex: 10, elevation: 10, opacity: 0.9 },
   off: { position: 'absolute', borderRadius: 14, backgroundColor: colors.muted, opacity: 0.08 },
   plus: { fontSize: 26, color: colors.muted },
 })
